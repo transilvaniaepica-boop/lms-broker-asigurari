@@ -11,6 +11,29 @@ const { sendWelcomeEmail } = require('../services/emailService');
 const router = express.Router();
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } });
 
+function generateTempPassword() {
+  return 'Asig#' + crypto.randomBytes(3).toString('hex') + '!';
+}
+
+function buildEmailStatus(emailResult) {
+  return {
+    sent: !!emailResult?.success,
+    simulated: !!emailResult?.simulated,
+    error: emailResult?.error || null,
+    messageId: emailResult?.messageId || null
+  };
+}
+
+function formatCredentialDeliveryMessage(prefix, emailStatus) {
+  if (emailStatus.sent) {
+    return `${prefix} Credențialele au fost transmise prin email.`;
+  }
+  if (emailStatus.simulated) {
+    return `${prefix} ATENȚIE: Trimiterea prin email nu este activă pe server (lipsește RESEND_API_KEY). Copiați și transmiteți parola manual.`;
+  }
+  return `${prefix} ATENȚIE: Trimiterea emailului prin Resend a eșuat (${emailStatus.error}). Copiați și transmiteți parola manual.`;
+}
+
 // Listare toți utilizatorii (cu filtru rol, stare, căutare email)
 router.get('/', authenticateToken, authorizeRoles('lector', 'observator'), async (req, res) => {
   try {
@@ -65,9 +88,9 @@ router.post('/create-manual', authenticateToken, authorizeRoles('lector'), async
     }
 
     // Dacă lectorul nu a specificat o parolă, generăm una sigură aleatorie
-    const finalPassword = customPassword && customPassword.trim() 
-      ? customPassword.trim() 
-      : 'Asig#' + crypto.randomBytes(3).toString('hex') + '!';
+    const finalPassword = customPassword && customPassword.trim()
+      ? customPassword.trim()
+      : generateTempPassword();
 
     const passwordHash = await bcrypt.hash(finalPassword, 10);
 
@@ -79,24 +102,36 @@ router.post('/create-manual', authenticateToken, authorizeRoles('lector'), async
 
     const newUser = insertRes.rows[0];
 
-    // Trimitem emailul de bun venit cu parola generată prin Resend
-    sendWelcomeEmail({
+    // Trimitem emailul de bun venit cu parola generată prin Resend și verificăm statusul real
+    const emailResult = await sendWelcomeEmail({
       email: cleanEmail,
       fullName: cleanName,
       password: finalPassword,
       role
-    }).catch(err => console.error('Eroare trimitere email manual:', err));
+    });
+    const emailStatus = buildEmailStatus(emailResult);
 
     await logAudit({
       userId: req.user.id,
       action: 'USER_CREATED_MANUAL',
       targetEntity: 'users',
       targetId: newUser.id,
-      details: { email: cleanEmail, fullName: cleanName, role }
+      details: {
+        email: cleanEmail,
+        fullName: cleanName,
+        role,
+        emailSent: emailStatus.sent,
+        emailSimulated: emailStatus.simulated,
+        emailError: emailStatus.error
+      }
     });
 
     res.json({
-      message: `Utilizatorul ${cleanName} (${cleanEmail}) a fost creat cu succes! Credențialele au fost transmise prin email.`,
+      message: formatCredentialDeliveryMessage(
+        `Utilizatorul ${cleanName} (${cleanEmail}) a fost creat!`,
+        emailStatus
+      ),
+      emailStatus,
       user: {
         ...newUser,
         initialPassword: finalPassword
@@ -105,6 +140,81 @@ router.post('/create-manual', authenticateToken, authorizeRoles('lector'), async
   } catch (err) {
     console.error('Eroare adăugare manuală utilizator:', err);
     res.status(500).json({ error: 'Eroare internă la crearea utilizatorului: ' + err.message });
+  }
+});
+
+// Resetare Parolă și Retrimitere Credențiale prin Email (DOAR Lector)
+router.post('/resend-credentials', authenticateToken, authorizeRoles('lector'), async (req, res) => {
+  try {
+    const { userId, email, customPassword } = req.body;
+
+    if (!userId && !email) {
+      return res.status(400).json({ error: 'Specificați utilizatorul (ID sau adresă de email).' });
+    }
+
+    const lookupRes = userId
+      ? await query('SELECT id, email, full_name, role, is_blocked FROM users WHERE id = $1', [userId])
+      : await query('SELECT id, email, full_name, role, is_blocked FROM users WHERE email = $1', [email.trim().toLowerCase()]);
+
+    if (lookupRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Utilizatorul nu a fost găsit.' });
+    }
+
+    const targetUser = lookupRes.rows[0];
+
+    if (targetUser.is_blocked) {
+      return res.status(400).json({ error: 'Utilizatorul este blocat. Deblocați-l mai întâi înainte de a retrimite credențialele.' });
+    }
+
+    if (targetUser.role === 'lector') {
+      return res.status(400).json({ error: 'Nu se pot reseta credențialele unui cont de Lector din această acțiune.' });
+    }
+
+    const finalPassword = customPassword && customPassword.trim()
+      ? customPassword.trim()
+      : generateTempPassword();
+
+    const passwordHash = await bcrypt.hash(finalPassword, 10);
+    await query('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, targetUser.id]);
+
+    const emailResult = await sendWelcomeEmail({
+      email: targetUser.email,
+      fullName: targetUser.full_name,
+      password: finalPassword,
+      role: targetUser.role
+    });
+    const emailStatus = buildEmailStatus(emailResult);
+
+    await logAudit({
+      userId: req.user.id,
+      action: 'USER_CREDENTIALS_RESENT',
+      targetEntity: 'users',
+      targetId: targetUser.id,
+      details: {
+        email: targetUser.email,
+        emailSent: emailStatus.sent,
+        emailSimulated: emailStatus.simulated,
+        emailError: emailStatus.error
+      }
+    });
+
+    res.json({
+      message: formatCredentialDeliveryMessage(
+        `Parolă nouă generată pentru ${targetUser.full_name} (${targetUser.email}).`,
+        emailStatus
+      ),
+      emailStatus,
+      user: {
+        id: targetUser.id,
+        email: targetUser.email,
+        full_name: targetUser.full_name,
+        role: targetUser.role,
+        initialPassword: finalPassword
+      }
+    });
+  } catch (err) {
+    console.error('Eroare retrimitere credențiale:', err);
+    res.status(500).json({ error: 'Eroare internă la retrimiterea credențialelor: ' + err.message });
   }
 });
 
@@ -121,6 +231,9 @@ router.post('/import-excel', authenticateToken, authorizeRoles('lector'), upload
 
     const importedUsers = [];
     const skippedEmails = [];
+    let emailsSent = 0;
+    let emailsFailed = 0;
+    let emailsSimulated = 0;
 
     // Iterare rânduri (Coloane așteptate: Email | Nume Prenume | Rol [angajat/colaborator])
     for (let rowNumber = 2; rowNumber <= worksheet.rowCount; rowNumber++) {
@@ -146,7 +259,7 @@ router.post('/import-excel', authenticateToken, authorizeRoles('lector'), upload
       }
 
       // Generare parolă aleatorie sigură (ex: Asig#92aF81)
-      const randomPassword = 'Asig#' + crypto.randomBytes(3).toString('hex') + '!';
+      const randomPassword = generateTempPassword();
       const passwordHash = await bcrypt.hash(randomPassword, 10);
 
       const insertRes = await query(`
@@ -155,17 +268,24 @@ router.post('/import-excel', authenticateToken, authorizeRoles('lector'), upload
         RETURNING id, email, full_name, role
       `, [email, passwordHash, fullName, role]);
 
-      // Trimitere email prin Resend cu datele de logare
-      sendWelcomeEmail({
+      // Trimitere email prin Resend cu datele de logare și verificare rezultat
+      const emailResult = await sendWelcomeEmail({
         email,
         fullName,
         password: randomPassword,
         role
-      }).catch(err => console.error('Eroare trimitere bun venit:', err));
+      });
+      const emailStatus = buildEmailStatus(emailResult);
+
+      if (emailStatus.sent) emailsSent++;
+      else if (emailStatus.simulated) emailsSimulated++;
+      else emailsFailed++;
 
       importedUsers.push({
         ...insertRes.rows[0],
-        initialPassword: randomPassword
+        initialPassword: randomPassword,
+        emailSent: emailStatus.sent,
+        emailError: emailStatus.error
       });
     }
 
@@ -173,13 +293,26 @@ router.post('/import-excel', authenticateToken, authorizeRoles('lector'), upload
       userId: req.user.id,
       action: 'USERS_IMPORTED_EXCEL',
       targetEntity: 'users',
-      details: { importedCount: importedUsers.length, skippedCount: skippedEmails.length }
+      details: {
+        importedCount: importedUsers.length,
+        skippedCount: skippedEmails.length,
+        emailsSent,
+        emailsFailed,
+        emailsSimulated
+      }
     });
 
+    const emailSummary = { sent: emailsSent, failed: emailsFailed, simulated: emailsSimulated };
+    let message = `Au fost importați ${importedUsers.length} utilizatori noi. Duplicate ignorate: ${skippedEmails.length}.`;
+    if (emailsFailed > 0 || emailsSimulated > 0) {
+      message += ` Emailuri trimise: ${emailsSent}, eșuate/simulate: ${emailsFailed + emailsSimulated}.`;
+    }
+
     res.json({
-      message: `Au fost importați ${importedUsers.length} utilizatori noi. Duplicate ignorate: ${skippedEmails.length}.`,
+      message,
       importedCount: importedUsers.length,
       skippedCount: skippedEmails.length,
+      emailSummary,
       importedUsers
     });
   } catch (err) {

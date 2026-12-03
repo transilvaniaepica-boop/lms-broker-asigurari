@@ -30,6 +30,6 @@ services:
       - key: RESEND_API_KEY
         sync: false
       - key: RESEND_FROM_EMAIL
-        value: on-boarding@resend.dev
+        value: onboarding@resend.dev
       - key: APP_URL
         sync: false

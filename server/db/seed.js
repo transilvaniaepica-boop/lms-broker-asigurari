@@ -40,8 +40,8 @@ async function seed() {
       SET full_name = EXCLUDED.full_name, role = EXCLUDED.role;
     `, ['colaborator.demo@brokerasig.ro', userHash, 'Maria Ionescu (Agent Colaborator)', 'colaborator']);
 
-    console.log('✅ Datele demonstrative de seed au fost adăugate cu succes:');
-    console.log('   - Lector: lector@brokerasig.ro / Admin2026!');
+    console.log('✅ Datele demonstrative de seed au fost adăugate/actualizate cu succes:');
+    console.log('   - Lector: lector@brokerasig.ro (parolă configurată din seed)');
     console.log('   - Observator: observator@brokerasig.ro / Audit2026!');
     console.log('   - Angajat: angajat.demo@brokerasig.ro / User2026!');
     console.log('   - Colaborator: colaborator.demo@brokerasig.ro / User2026!');

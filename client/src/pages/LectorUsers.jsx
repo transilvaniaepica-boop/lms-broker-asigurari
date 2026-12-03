@@ -11,7 +11,11 @@ import {
   CheckCircle,
   FileSpreadsheet,
   KeyRound,
-  Sparkles
+  Sparkles,
+  AlertTriangle,
+  Copy,
+  Check,
+  RefreshCw
 } from 'lucide-react';
 
 export default function LectorUsers() {
@@ -30,6 +34,18 @@ export default function LectorUsers() {
   const [manualRole, setManualRole] = useState('angajat');
   const [manualPassword, setManualPassword] = useState('');
   const [submittingManual, setSubmittingManual] = useState(false);
+  const [resendingUserId, setResendingUserId] = useState(null);
+  const [copiedPassword, setCopiedPassword] = useState(false);
+
+  const handleCopyPassword = async (password) => {
+    try {
+      await navigator.clipboard.writeText(password);
+      setCopiedPassword(true);
+      setTimeout(() => setCopiedPassword(false), 2000);
+    } catch {
+      // Fallback ignorat dacă clipboard API nu este disponibil
+    }
+  };
 
   const loadUsers = async () => {
     setLoading(true);
@@ -67,9 +83,13 @@ export default function LectorUsers() {
         customPassword: manualPassword
       });
 
-      setFeedback({ 
-        type: 'success', 
-        text: res.data.message + (res.data.user.initialPassword ? ` Parolă setată: ${res.data.user.initialPassword}` : '') 
+      const emailDelivered = !!res.data.emailStatus?.sent;
+      setFeedback({
+        type: emailDelivered ? 'success' : 'warning',
+        text: res.data.message,
+        email: res.data.user?.email,
+        password: res.data.user?.initialPassword,
+        emailError: res.data.emailStatus?.error
       });
 
       // Resetare formular
@@ -86,6 +106,35 @@ export default function LectorUsers() {
     }
   };
 
+  // Resetare Parolă & Retrimitere Credențiale prin Email (Exclusiv Lector)
+  const handleResendCredentials = async (user) => {
+    if (!confirm(`Generați o parolă nouă pentru ${user.full_name} (${user.email}) și retrimiteți emailul cu credențiale?`)) {
+      return;
+    }
+
+    setResendingUserId(user.id);
+    setFeedback(null);
+
+    try {
+      const res = await axios.post('/api/users/resend-credentials', { userId: user.id });
+      const emailDelivered = !!res.data.emailStatus?.sent;
+      setFeedback({
+        type: emailDelivered ? 'success' : 'warning',
+        text: res.data.message,
+        email: res.data.user?.email,
+        password: res.data.user?.initialPassword,
+        emailError: res.data.emailStatus?.error
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err.response?.data?.error || 'Eroare la retrimiterea credențialelor.'
+      });
+    } finally {
+      setResendingUserId(null);
+    }
+  };
+
   // Import Excel Masiv
   const handleImportExcel = async (e) => {
     e.preventDefault();
@@ -96,7 +145,12 @@ export default function LectorUsers() {
 
     try {
       const res = await axios.post('/api/users/import-excel', formData);
-      setFeedback({ type: 'success', text: res.data.message });
+      const summary = res.data.emailSummary;
+      const hasEmailIssues = summary && (summary.failed > 0 || summary.simulated > 0);
+      setFeedback({
+        type: hasEmailIssues ? 'warning' : 'success',
+        text: res.data.message
+      });
       setExcelFile(null);
       loadUsers();
     } catch (err) {
@@ -159,11 +213,52 @@ export default function LectorUsers() {
       </div>
 
       {feedback && (
-        <div className={`p-4 rounded-xl border text-sm flex items-center space-x-2 ${
-          feedback.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800'
+        <div className={`p-4 rounded-2xl border text-sm space-y-2 ${
+          feedback.type === 'success'
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            : feedback.type === 'warning'
+              ? 'bg-amber-50 border-amber-300 text-amber-900'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
         }`}>
-          <CheckCircle className="w-5 h-5 flex-shrink-0" />
-          <span>{feedback.text}</span>
+          <div className="flex items-start space-x-2.5">
+            {feedback.type === 'success' ? (
+              <CheckCircle className="w-5 h-5 flex-shrink-0 mt-0.5 text-emerald-600" />
+            ) : feedback.type === 'warning' ? (
+              <AlertTriangle className="w-5 h-5 flex-shrink-0 mt-0.5 text-amber-600" />
+            ) : (
+              <ShieldAlert className="w-5 h-5 flex-shrink-0 mt-0.5 text-rose-600" />
+            )}
+            <div className="flex-1 space-y-1.5">
+              <p className="font-semibold">{feedback.text}</p>
+              {feedback.password && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-xs font-medium opacity-80">
+                    Credențiale ({feedback.email}):
+                  </span>
+                  <code className="px-2.5 py-1 rounded-lg bg-white/90 border border-current/20 font-mono text-xs font-bold select-all">
+                    {feedback.password}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyPassword(feedback.password)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition"
+                  >
+                    {copiedPassword ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Copiat!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copiază parola</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -398,16 +493,40 @@ export default function LectorUsers() {
                       </button>
                     ) : (
                       u.role !== 'lector' && (
-                        <button
-                          onClick={() => {
-                            if (confirm(`Sigur doriți să blocați utilizatorul ${u.email}?`)) {
-                              axios.post('/api/users/block-individual', { email: u.email }).then(loadUsers);
-                            }
-                          }}
-                          className="text-xs text-rose-600 hover:underline font-bold"
-                        >
-                          Blochează
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-3">
+                          <button
+                            type="button"
+                            onClick={() => handleResendCredentials(u)}
+                            disabled={resendingUserId === u.id}
+                            title="Generează parolă nouă și retrimite emailul cu credențiale"
+                            className="inline-flex items-center gap-1 text-xs text-sky-600 hover:text-sky-800 hover:underline font-bold disabled:opacity-50"
+                          >
+                            {resendingUserId === u.id ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Mail className="w-3.5 h-3.5" />
+                            )}
+                            <span>{resendingUserId === u.id ? 'Se trimite...' : 'Retrimite Email'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (confirm(`Sigur doriți să blocați utilizatorul ${u.email}?`)) {
+                                axios.post('/api/users/block-individual', { email: u.email })
+                                  .then((res) => {
+                                    setFeedback({ type: 'success', text: res.data.message });
+                                    loadUsers();
+                                  })
+                                  .catch((err) => {
+                                    setFeedback({ type: 'error', text: err.response?.data?.error || 'Eroare la blocare.' });
+                                  });
+                              }
+                            }}
+                            className="text-xs text-rose-600 hover:underline font-bold"
+                          >
+                            Blochează
+                          </button>
+                        </div>
                       )
                     )}
                   </td>

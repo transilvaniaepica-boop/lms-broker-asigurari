@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const { query } = require('../db');
 const { authenticateToken, authorizeRoles } = require('../middleware/auth');
 const { logAudit } = require('../middleware/audit');
-const { sendWelcomeEmail } = require('../services/emailService');
+const { sendWelcomeEmail, getEmailDiagnostics } = require('../services/emailService');
 
 const router = express.Router();
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } });
@@ -33,6 +33,32 @@ function formatCredentialDeliveryMessage(prefix, emailStatus) {
   }
   return `${prefix} ATENȚIE: Trimiterea emailului prin Resend a eșuat (${emailStatus.error}). Copiați și transmiteți parola manual.`;
 }
+
+// Diagnosticare configurare și livrare email Resend (DOAR Lector)
+router.get('/email-diagnostics', authenticateToken, authorizeRoles('lector'), async (req, res) => {
+  try {
+    const logsRes = await query(`
+      SELECT id, action, target_id, details, created_at
+      FROM audit_logs
+      WHERE action IN ('USER_CREATED_MANUAL', 'USER_CREDENTIALS_RESENT', 'USERS_IMPORTED_EXCEL')
+      ORDER BY created_at DESC
+      LIMIT 15
+    `);
+
+    const messageIds = logsRes.rows
+      .map(r => r.details?.messageId)
+      .filter(Boolean);
+
+    const resendInfo = await getEmailDiagnostics(messageIds);
+
+    res.json({
+      resend: resendInfo,
+      recentAuditLogs: logsRes.rows
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'Eroare la diagnosticarea emailurilor: ' + err.message });
+  }
+});
 
 // Listare toți utilizatorii (cu filtru rol, stare, căutare email)
 router.get('/', authenticateToken, authorizeRoles('lector', 'observator'), async (req, res) => {
@@ -122,7 +148,8 @@ router.post('/create-manual', authenticateToken, authorizeRoles('lector'), async
         role,
         emailSent: emailStatus.sent,
         emailSimulated: emailStatus.simulated,
-        emailError: emailStatus.error
+        emailError: emailStatus.error,
+        messageId: emailStatus.messageId
       }
     });
 
@@ -194,7 +221,8 @@ router.post('/resend-credentials', authenticateToken, authorizeRoles('lector'), 
         email: targetUser.email,
         emailSent: emailStatus.sent,
         emailSimulated: emailStatus.simulated,
-        emailError: emailStatus.error
+        emailError: emailStatus.error,
+        messageId: emailStatus.messageId
       }
     });
 

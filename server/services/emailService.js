@@ -160,8 +160,57 @@ async function sendAnnualUpdateNotification({ lecturerEmail, targetYear, procedu
   });
 }
 
+async function getEmailDiagnostics(messageIds = []) {
+  const info = {
+    hasApiKey: !!resendApiKey,
+    apiKeyPrefix: resendApiKey ? `${resendApiKey.slice(0, 6)}...` : null,
+    rawFromEmail: rawFromEmail || null,
+    effectiveFromEmail: fromEmail,
+    appUrl: process.env.APP_URL || 'https://asig-lms-app.onrender.com',
+    domains: null,
+    domainsError: null,
+    emailStatuses: []
+  };
+
+  if (!resend) return info;
+
+  try {
+    const domRes = await resend.domains.list();
+    if (domRes?.error) {
+      info.domainsError = domRes.error.message || domRes.error.name;
+    } else {
+      info.domains = domRes?.data?.data || domRes?.data || [];
+    }
+  } catch (err) {
+    info.domainsError = err.message;
+  }
+
+  for (const id of messageIds.slice(0, 5)) {
+    if (!id) continue;
+    try {
+      const emailRes = await resend.emails.get(id);
+      if (emailRes?.error) {
+        info.emailStatuses.push({ id, error: emailRes.error.message || emailRes.error.name });
+      } else {
+        info.emailStatuses.push({
+          id,
+          to: emailRes.data?.to,
+          from: emailRes.data?.from,
+          last_event: emailRes.data?.last_event,
+          created_at: emailRes.data?.created_at
+        });
+      }
+    } catch (err) {
+      info.emailStatuses.push({ id, error: err.message });
+    }
+  }
+
+  return info;
+}
+
 module.exports = {
   sendWelcomeEmail,
   sendLecturerQuestionAlert,
-  sendAnnualUpdateNotification
+  sendAnnualUpdateNotification,
+  getEmailDiagnostics
 };
